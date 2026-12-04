@@ -1,0 +1,16 @@
+[
+  {
+    "modid": "duelsplus",
+    "name": "DuelsPlus 1.8.9",
+    "description": "A lightweight Hypixel Duels utility and HUD mod.",
+    "version": "${version}",
+    "mcversion": "${mcversion}",
+    "url": "",
+    "updateUrl": "",
+    "authorList": [],
+    "credits": "",
+    "logoFile": "",
+    "screenshots": [],
+    "dependencies": []
+  }
+]
