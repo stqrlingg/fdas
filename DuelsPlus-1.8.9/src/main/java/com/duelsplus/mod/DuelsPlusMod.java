@@ -1,6 +1,7 @@
 package com.duelsplus.mod;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.network.NetworkPlayerInfo;
 import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.command.CommandBase;
@@ -15,27 +16,23 @@ import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.common.event.FMLInitializationEvent;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+import net.minecraftforge.fml.common.gameevent.TickEvent;
 
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
  * DuelsPlus 1.8.9 (API-Free Edition) - A lightweight Hypixel Duels utility and HUD mod.
- * No Hypixel API key required! Tracks session wins/losses and detects nicks via Mojang.
+ * No Hypixel API key or external profile request required. Nick detection uses the
+ * UUID version supplied in the server player-list entry.
  */
 @Mod(modid = DuelsPlusMod.MODID, name = DuelsPlusMod.NAME, version = DuelsPlusMod.VERSION, clientSideOnly = true)
 public class DuelsPlusMod {
 
     public static final String MODID = "duelsplus";
     public static final String NAME = "DuelsPlus 1.8.9";
-    public static final String VERSION = "1.1.0";
-
-    // Thread pool for lightweight Mojang nick-checks (no API key needed)
-    private static final ExecutorService NICK_CHECK_EXECUTOR = Executors.newSingleThreadExecutor();
+    public static final String VERSION = "1.2.0";
 
     // Mod Configuration & State
     private static boolean hudEnabled = true;
@@ -45,6 +42,8 @@ public class DuelsPlusMod {
     // Session & Opponent Tracking
     private static String currentOpponent = "None";
     private static String opponentStatus = "Waiting for match...";
+    private static String pendingOpponentCheck = null;
+    private static int opponentCheckTicksRemaining = 0;
     private static int sessionWins = 0;
     private static int sessionLosses = 0;
     private static int sessionStreak = 0;
@@ -72,8 +71,9 @@ public class DuelsPlusMod {
         Matcher opponentMatcher = OPPONENT_PATTERN.matcher(cleanMessage);
         if (opponentMatcher.matches()) {
             currentOpponent = opponentMatcher.group(1);
-            opponentStatus = EnumChatFormatting.YELLOW + "Checking nick...";
-            checkIfNickedAsync(currentOpponent);
+            opponentStatus = EnumChatFormatting.YELLOW + "Checking UUID...";
+            pendingOpponentCheck = currentOpponent;
+            opponentCheckTicksRemaining = 100; // Wait up to 5 seconds for the player-list entry.
             return;
         }
 
@@ -134,34 +134,55 @@ public class DuelsPlusMod {
     }
 
     /**
-     * Pings Mojang's public profile endpoint (no API key needed) to see if the opponent's username exists.
+     * Checks the UUID that Hypixel sends in the player-list packet.
+     * Hypixel live nick UUIDs use UUID version 1; ordinary authenticated
+     * Minecraft accounts use version 4. Other versions are left unknown so
+     * NPCs or unusual entries are not incorrectly labelled as nicks.
      */
-    private void checkIfNickedAsync(final String username) {
-        NICK_CHECK_EXECUTOR.submit(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    URL url = new URL("https://api.mojang.com/users/profiles/minecraft/" + username);
-                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                    conn.setRequestMethod("GET");
-                    conn.setConnectTimeout(4000);
-                    conn.setReadTimeout(4000);
-                    conn.setRequestProperty("User-Agent", "DuelsPlus-1.8.9-Mod");
+    @SubscribeEvent
+    public void onClientTick(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || pendingOpponentCheck == null) {
+            return;
+        }
 
-                    int code = conn.getResponseCode();
-                    if (code == 200) {
-                        opponentStatus = EnumChatFormatting.GREEN + "Real Account";
-                    } else if (code == 204 || code == 404) {
-                        opponentStatus = EnumChatFormatting.RED + "NICKED!";
-                        sendClientMessage(EnumChatFormatting.AQUA + "[Duels+] " + EnumChatFormatting.RED + "Warning: " + username + " appears to be nicked!");
-                    } else {
-                        opponentStatus = EnumChatFormatting.GRAY + "Unknown";
-                    }
-                } catch (Exception e) {
-                    opponentStatus = EnumChatFormatting.GRAY + "Check failed";
-                }
+        Minecraft mc = Minecraft.getMinecraft();
+        if (mc.theWorld == null || mc.getNetHandler() == null) {
+            return;
+        }
+
+        for (NetworkPlayerInfo playerInfo : mc.getNetHandler().getPlayerInfoMap()) {
+            if (playerInfo.getGameProfile() == null
+                    || !pendingOpponentCheck.equalsIgnoreCase(playerInfo.getGameProfile().getName())) {
+                continue;
             }
-        });
+
+            UUID uuid = playerInfo.getGameProfile().getId();
+            if (uuid == null) {
+                continue;
+            }
+
+            int version = uuid.version();
+            String checkedName = pendingOpponentCheck;
+            pendingOpponentCheck = null;
+            opponentCheckTicksRemaining = 0;
+
+            if (version == 1) {
+                opponentStatus = EnumChatFormatting.RED + "NICKED! (UUID v1)";
+                sendClientMessage(EnumChatFormatting.AQUA + "[Duels+] " + EnumChatFormatting.RED
+                        + "Warning: " + checkedName + " has a nick-style UUID (version 1).");
+            } else if (version == 4) {
+                opponentStatus = EnumChatFormatting.GREEN + "Normal UUID (v4)";
+            } else {
+                opponentStatus = EnumChatFormatting.GRAY + "Unknown UUID (v" + version + ")";
+            }
+            return;
+        }
+
+        opponentCheckTicksRemaining--;
+        if (opponentCheckTicksRemaining <= 0) {
+            pendingOpponentCheck = null;
+            opponentStatus = EnumChatFormatting.GRAY + "UUID unavailable";
+        }
     }
 
     /**
